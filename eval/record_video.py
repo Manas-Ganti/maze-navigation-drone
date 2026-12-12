@@ -8,8 +8,9 @@ take -- the modal outcome, and within it the take whose time is closest to that
 group's median. That is the s8 guard against cherry-picking: the selection rule
 is fixed before looking, and all takes plus their stats are in manifest.json.
 
-Each frame: an overview camera over the maze + a trail of the drone's path,
-with the policy's own camera frame (what it actually sees, 64x64) inset.
+Each frame: an overview of the maze + a trail of the drone's path, with the
+policy's own camera frame (what it actually sees, 64x64) inset. Drawn with the
+same ray-caster as the policy camera (eval/frames.py): no RTX.
 
 Output: results/videos/<run>/iter_<N>/take_<k>.mp4, representative.mp4 / .gif, manifest.json.
 Success RATES come from eval/evaluate.py, never from these clips.
@@ -62,7 +63,6 @@ def main() -> None:
     run_dir = Path(args.run)
     data = json.loads((run_dir / "resolved_config.json").read_text())
     data["env"]["num_envs"] = 1
-    data["env"]["rerender_on_reset"] = True
     data["logging"]["wandb"]["enabled"] = False
     data["seed"] = int(data["seed"]) + 2000
     data = apply_overrides(data, args.set)
@@ -70,55 +70,29 @@ def main() -> None:
     vid = data["video"]
     takes_n = args.takes or int(vid["takes_per_checkpoint"])
 
-    app = launch(args, data, force_cameras=True)
+    app = launch(args)
     set_global_seed(int(data["seed"]))
 
     import imageio.v2 as imageio  # noqa: PLC0415
     import numpy as np  # noqa: PLC0415
-    import torch  # noqa: PLC0415
-    from PIL import Image, ImageDraw  # noqa: PLC0415
+    from PIL import Image  # noqa: PLC0415
 
-    import isaaclab.sim as sim_utils  # noqa: PLC0415
-    from isaaclab.envs import ViewerCfg  # noqa: PLC0415
-    from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg  # noqa: PLC0415
     from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper  # noqa: PLC0415
 
+    from eval.frames import Overview  # noqa: PLC0415
     from eval.policies import CheckpointPolicy  # noqa: PLC0415
-    from maze.spec import load_maze  # noqa: PLC0415
 
-    maze = load_maze(data["maze"]["config"])
-    off = maze.center_offset
-    to_env = lambda p: tuple(float(p[i]) + off[i] for i in range(3))   # noqa: E731
-    # VERIFY ON ARC: ViewerCfg fields (Isaac Lab 2.1); origin_type "env" = coordinates relative to env 0.
-    viewer = ViewerCfg(eye=to_env(vid["overview_eye"]), lookat=to_env(vid["overview_lookat"]),
-                       resolution=tuple(int(v) for v in vid["resolution"]), origin_type="env", env_index=0)
-    env, _ = make_env(data, render_mode="rgb_array", viewer=viewer)
+    env, _ = make_env(data)
     env.record_episodes = True
-
-    trail = VisualizationMarkers(VisualizationMarkersCfg(
-        prim_path="/Visuals/Trail",
-        markers={"dot": sim_utils.SphereCfg(radius=0.06, visual_material=sim_utils.PreviewSurfaceCfg(
-            diffuse_color=(0.1, 0.9, 1.0), emissive_color=(0.0, 0.4, 0.5)))},
-    ))
+    maze = env.maze
+    overview = Overview(maze, vid, env.device)
 
     ckpts = list_checkpoints(run_dir)
     policy = CheckpointPolicy(RslRlVecEnvWrapper(env), data, deterministic=bool(data["eval"]["deterministic"]))
     every = int(vid["frame_every_n_steps"])
     fps = 1.0 / (env.policy_dt * every)
-    scale = int(vid["fpv_inset_scale"])
     max_trail = int(vid["trail_points"])
     out_root = Path("results/videos") / run_dir.name
-
-    def compose(frame: np.ndarray, fpv: np.ndarray | None, label: str) -> np.ndarray:
-        img = Image.fromarray(frame[..., :3])
-        if fpv is not None:
-            inset = Image.fromarray(fpv).resize((fpv.shape[1] * scale, fpv.shape[0] * scale), Image.NEAREST)
-            x = img.width - inset.width - 12
-            ImageDraw.Draw(img).rectangle([x - 3, 9, x + inset.width + 2, 12 + inset.height], fill=(255, 255, 255))
-            img.paste(inset, (x, 12))
-            ImageDraw.Draw(img).text((x, 16 + inset.height), "policy camera", fill=(255, 255, 255))
-        ImageDraw.Draw(img).text((12, 12), label, fill=(255, 255, 255))
-        return np.asarray(img)
 
     for it in args.checkpoints:
         if it not in ckpts:
@@ -130,8 +104,6 @@ def main() -> None:
         for k in range(takes_n):
             obs, _ = env.reset()
             env.drain_records()
-            for _ in range(3):
-                env.render()   # first frames after a reset can be blank
             path = out / f"take_{k + 1}.mp4"
             writer = imageio.get_writer(str(path), fps=fps, codec="libx264", quality=8, macro_block_size=16)
             pts: List[List[float]] = []
@@ -142,14 +114,11 @@ def main() -> None:
                 if recs:
                     rec = recs[0]
                     break   # env already auto-reset: the next frame would show the new spawn
-                pts.append(env.robot.data.root_pos_w[0].tolist())
-                trail.visualize(translations=torch.tensor(pts[-max_trail:], device=env.device))
+                pts.append(env.pos_local()[0].tolist())
                 if step % every == 0:
-                    fpv = None
-                    if env.camera is not None:
-                        fpv = env.camera.data.output["rgb"][0, ..., :3].cpu().numpy()
                     label = f"{maze.name}  iter {it}  take {k + 1}  t={step * env.policy_dt:4.1f}s"
-                    writer.append_data(compose(env.render(), fpv, label))
+                    fpv = None if env.last_image is None else env.last_image[0]
+                    writer.append_data(overview.frame(pts[-max_trail:], fpv, label))
             writer.close()
             takes.append({"file": path.name, "outcome": rec.outcome if rec else "unknown",
                           "time_s": rec.time_s if rec else float("nan"), "route": rec.route if rec else "unknown",

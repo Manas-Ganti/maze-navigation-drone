@@ -138,6 +138,25 @@ class MazeSpec:
             Primitive("perim_e", "box", (X + t / 2, Y / 2, Z / 2), (t, Y, Z), color=c, tag="perimeter"),
         ]
 
+    def scene_primitives(self) -> List[Primitive]:
+        """Everything that exists in the scene: interior primitives, perimeter
+        walls, floor and pads. PhysX (env) and the camera (env/raycast.py) both
+        build from this list, so they cannot disagree."""
+        X, Y, _ = self.bounds
+        t = self.perimeter_thickness_m
+        sx, sy = self.start_pos[:2]
+        gx, gy = self.goal_pos[:2]
+        floor_and_pads = [
+            # the floor is a real collider (a crash into the ground is a crash)
+            Primitive("floor", "box", (X / 2, Y / 2, -0.05), (X + 2 * t, Y + 2 * t, 0.1),
+                      color=self.floor_color, tag="floor"),
+            Primitive("start_pad", "box", (sx, sy, 0.012), (1.2, 1.2, 0.01), color=(0.1, 0.7, 0.2),
+                      tag="decor", collision=False),
+            Primitive("goal_pad", "box", (gx, gy, 0.012), (1.4, 1.4, 0.01), color=(0.95, 0.85, 0.1),
+                      tag="decor", collision=False),
+        ]
+        return list(self.primitives) + self.perimeter_walls() + floor_and_pads
+
     def route(self, kind: str) -> Route:
         matches = [r for r in self.routes if r.kind == kind]
         if len(matches) != 1:

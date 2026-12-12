@@ -16,8 +16,8 @@ from PhysX (playbook rules 1-2) -- "no error" is not evidence:
   flythrough    scripted pilot flies BOTH authored routes at design speed in the real sim (6.5)
   reward audit  per-component episode sums from the flythrough + random flight; flags any term that
                 dominates the others by > 10x (CLAUDE.md s4)
-  frames        camera frames from points along each route -> a PNG grid for the human
-                distinguishability check (6.6) + an automated "does the camera move" check
+  camera        ray-cast frames along each route -> a PNG grid for the human
+                distinguishability check (6.6) + an automated "image matches the pose" check
   throughput    env-steps/s at the training num_envs, and the wall-clock that implies (s7)
 
 Output: results/validate_sim/<maze>/report.json, frames_*.png. Exit code 1 on any FAIL.
@@ -96,13 +96,12 @@ def measure_footprint(prim_path: str) -> float | None:
 def run_checks(args: argparse.Namespace, data: Dict[str, Any]) -> int:
     import torch  # noqa: PLC0415
 
-    from drone.math3d import quat_to_rotmat, world_to_heading, yaw_of  # noqa: PLC0415
+    from drone.math3d import quat_from_yaw, quat_to_rotmat, world_to_heading, yaw_of  # noqa: PLC0415
     from drone.pilot import WaypointPilot  # noqa: PLC0415
+    from eval.frames import route_views, save_frame_grid  # noqa: PLC0415
     from maze.grid import build_grid  # noqa: PLC0415
-    from maze.routes import densify  # noqa: PLC0415
 
     data["env"]["num_envs"] = args.probe_envs
-    data["env"]["rerender_on_reset"] = True
     env, _ = make_env(data)
     n, dev = env.num_envs, env.device
     maze = env.maze
@@ -255,58 +254,30 @@ def run_checks(args: argparse.Namespace, data: Dict[str, Any]) -> int:
     print(f"  random policy: {rep.data['random_outcomes']}, audit {rep.data['reward_audit_random']}")
     env.record_episodes = False
 
-    # ---- frames along each route (6.6) --------------------------------------------------------
-    if env.layout.image_shape is not None:
-        views = []
-        for kind in ("fast", "slow"):
-            pts = densify(maze.route(kind).waypoints, 0.05)
-            L = len(pts)
-            idx = torch.linspace(int(0.12 * L), int(0.88 * L), n // 2).long()
-            for i in idx.tolist():
-                d = pts[min(i + 5, L - 1)] - pts[max(i - 5, 0)]
-                views.append((kind, pts[i], math.atan2(float(d[1]), float(d[0]))))
-        views = views[:n]
-        pos = torch.stack([v[1] for v in views] + [views[-1][1]] * (n - len(views))).to(dev)
-        yaw = torch.tensor([v[2] for v in views] + [views[-1][2]] * (n - len(views)), device=dev)
+    # ---- camera (env/raycast.py) and frames along each route (6.6) --------------------------------
+    if env.layout.image_shape is not None and not data["observation"]["zero_image"]:
+        pos, yaw, labels = route_views(maze, n)
+        pos, yaw = pos.to(dev), yaw.to(dev)
         env.forced_start = (pos, yaw)
-        env.reset()
-        obs = step(zero_act, 2)
+        obs, _ = env.reset()
         env.forced_start = None
         C, H, W = env.layout.image_shape
-        imgs = obs[:, : env.layout.image_dim].reshape(n, C, H, W).permute(0, 2, 3, 1).clamp(0, 1).cpu()
-        per_env_std = imgs.reshape(n, -1).std(dim=1)
-        between = torch.cdist(imgs.reshape(n, -1), imgs.reshape(n, -1)).mean().item()
-        rep.check("camera renders (not blank)", bool((per_env_std > 0.02).all()),
-                  f"min per-frame std {per_env_std.min().item():.3f} (last env {per_env_std[-1].item():.3f})")
-        rep.check("camera moves with the drone", between > 1.0, f"mean pairwise frame distance {between:.2f}")
-        save_frame_grid(imgs, [f"{v[0]} @({v[1][0]:.1f},{v[1][1]:.1f})" for v in views], out, H, W)
-        print(f"  frames -> {out}/frames_grid.png  (HUMAN CHECK 6.6: can you tell fast from slow corridors?)")
+        imgs = obs["policy"][:, : env.layout.image_dim].reshape(n, C, H, W)
+        # right after a reset the image must show the NEW pose: catches stale PhysX buffers
+        expected = env.camera.render(pos, quat_to_rotmat(quat_from_yaw(yaw)))
+        err = (imgs - expected).abs().reshape(n, -1).mean(dim=1)
+        rep.check("camera matches pose", bool((err < 0.02).all()),
+                  f"worst mean abs pixel error {err.max().item():.4f} against a render at the commanded pose")
+        per_env_std = imgs.std(dim=(2, 3)).amax(dim=1)   # variation across pixels, not across colour channels
+        rep.check("camera renders (not blank)", bool((per_env_std > 0.005).all()),
+                  f"min per-frame std {per_env_std.min().item():.3f}")
+        grid_png = save_frame_grid(imgs.cpu(), labels, out)
+        print(f"  frames -> {grid_png}  (HUMAN CHECK 6.6: can you tell fast from slow corridors?)")
 
     rep.data["diagnostics"] = env.diagnostics()
     write(out, rep, data, "checks")
     env.close()
     return 0 if rep.passed else 1
-
-
-def save_frame_grid(imgs, labels, out: Path, H: int, W: int) -> None:
-    import matplotlib  # noqa: PLC0415
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt  # noqa: PLC0415
-
-    n = len(labels)
-    cols = min(8, n)
-    rows = math.ceil(n / cols)
-    fig, axes = plt.subplots(rows, cols, figsize=(cols * 2.0, rows * 2.2))
-    for i, ax in enumerate(axes.reshape(-1) if hasattr(axes, "reshape") else [axes]):
-        ax.axis("off")
-        if i < n:
-            ax.imshow(imgs[i].numpy(), interpolation="nearest")
-            ax.set_title(labels[i], fontsize=6, color="tab:red" if labels[i].startswith("fast") else "tab:blue")
-    fig.suptitle(f"policy camera frames at native {W}x{H} (red = fast route, blue = slow route)", fontsize=9)
-    fig.tight_layout()
-    fig.savefig(out / "frames_grid.png", dpi=150)
-    plt.close(fig)
 
 
 def run_throughput(args: argparse.Namespace, data: Dict[str, Any]) -> int:
@@ -316,7 +287,7 @@ def run_throughput(args: argparse.Namespace, data: Dict[str, Any]) -> int:
     n = env.num_envs
     env.reset()
     act = lambda: torch.rand(n, 4, device=env.device) * 2 - 1   # noqa: E731
-    for _ in range(20):   # warm-up (first renders build caches)
+    for _ in range(20):   # warm-up
         env.step(act())
     torch.cuda.synchronize()
     t0 = time.time()
@@ -351,7 +322,7 @@ def main() -> None:
     args = parse_args()
     data = load_run_config(args)
     data["logging"]["wandb"]["enabled"] = False
-    app = launch(args, data, force_cameras=True)
+    app = launch(args)
     set_global_seed(int(data["seed"]))
     rc = run_checks(args, data) if args.mode == "checks" else run_throughput(args, data)
     app.close()

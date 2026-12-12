@@ -128,13 +128,12 @@ def main() -> None:
     run_dir = Path(args.run)
     data = json.loads((run_dir / "resolved_config.json").read_text())
     data["env"]["num_envs"] = int(data["eval"]["num_envs"])
-    data["env"]["rerender_on_reset"] = True
     data["logging"]["wandb"]["enabled"] = False
     data["seed"] = int(data["seed"]) + 1000   # eval seeds differ from training seeds
     data = apply_overrides(data, args.set)
     validate_config(data)
 
-    app = launch(args, data)
+    app = launch(args)
     set_global_seed(int(data["seed"]))
     from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper  # noqa: PLC0415
 

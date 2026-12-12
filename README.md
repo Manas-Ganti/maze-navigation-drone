@@ -17,7 +17,7 @@ measured rather than eyeballed.
 |---|---|
 | Robot | Crazyflie 2.x (`CRAZYFLIE_CFG`, Isaac Lab's quadcopter demo base) |
 | Action | `[vx, vy, vz, yaw_rate]` in the heading frame, 20 Hz. A fixed geometric controller (`drone/controller.py`, 200 Hz) turns it into body thrust and torque. The policy does not learn to stabilise. |
-| Observation | 64×64 forward RGB camera, body-frame velocity, angular rate, 6D rotation, body-frame goal vector, last action. No map, no route, no waypoints. |
+| Observation | 64×64 forward RGB camera (ray-cast, see below), body-frame velocity, angular rate, 6D rotation, body-frame goal vector, last action. No map, no route, no waypoints. |
 | Termination | goal reached · collision (analytic, checked at every 200 Hz physics sub-step) · 40 s timeout |
 | Reward | potential-based geodesic shaping · per-step time penalty · collision penalty · goal bonus (`env/reward.py`) |
 
@@ -64,6 +64,13 @@ through a wall between 20 Hz policy steps. The same function drives the validato
 potential field, and the env. PhysX contacts are logged alongside it, and the sim probes
 require the two to agree.
 
+**The camera is our own ray-caster, not Isaac's renderer.** Isaac Sim 4.5's RTX renderer
+segfaults at start-up on the training cluster's L40S nodes (driver 595), so Isaac runs
+physics only and `env/raycast.py` renders the camera in PyTorch: an exact ray/primitive
+intersection against the same list PhysX is built from. Images are flat-shaded RGB with no
+textures, shadows, anti-aliasing or motion blur. `tests/test_raycast.py` checks that every
+ray hit lies on the collision geometry.
+
 **Route choice is measured, not inferred from speed.** Each route has signature regions
 (the window, the slots, the doors). Every episode is classified fast / slow / both / none,
 and the evaluator reports route share and success rate *per route* for each checkpoint. That
@@ -78,13 +85,13 @@ separates "picked the fast route" from "flew the slow route faster".
 | 6.3 route gap ≥ 30%, no unintended shortcut, speed requires risk | pure | pass (all 3) |
 | 6.4 passable at drone radius, walls ≥ 0.2 m, measured footprint ≤ radius | pure + sim | pure: pass · sim footprint: pending |
 | 6.5 scripted flythrough of both routes | laptop rigid-body model + sim | model: pass (all 3) · sim: pending |
-| 6.6 visual distinguishability | sim frame grid, human check | pending |
+| 6.6 visual distinguishability | `tools/preview_camera.py` frame grids, human check | frames rendered · sign-off pending |
 
 `tools/check_mazes.py` runs the pure half in about 10 s. `eval/validate_sim.py` runs the
 rest in Isaac Sim, plus Phase-0 probes: controller step responses read back from PhysX, a
 forced-crash probe with termination off (the analytic check and PhysX must both fire in
-every env, including the last one, with no tunnelling), a reward-balance audit, and a
-throughput measurement.
+every env, including the last one, with no tunnelling), a reward-balance audit, a check that
+the camera image matches the drone's pose, and a throughput measurement.
 
 ## Results
 
@@ -102,6 +109,8 @@ representative flythrough GIFs.
   the camera actually contributes. "Vision-based" claims should wait for that number.
 - The analytic collision sphere (0.15 m) is a deliberate safety bubble, about twice the
   Crazyflie's real reach. The sim probe checks the measured footprint against it.
+- The camera is synthetic flat shading, easier to learn from than real images. Nothing here
+  says anything about transfer to real cameras.
 - Out of scope for this build (per spec): domain randomisation, procedural mazes,
   multi-agent, memory/recurrence, sim-to-real.
 
@@ -111,8 +120,9 @@ Laptop (pure modules; no Isaac):
 
 ```bash
 pip install "numpy<2" pyyaml torch matplotlib pytest rsl-rl-lib==2.3.1 tensorboard
-python -m pytest tests -q              # 41 tests, incl. the CNN policy inside the real rsl_rl runner
+python -m pytest tests -q              # 51 tests, incl. the CNN policy inside the real rsl_rl runner
 python tools/check_mazes.py            # §6 pure checks + plots -> results/maze_checks/
+python tools/preview_camera.py         # what the policy sees along both routes (§6.6)
 ```
 
 ### Running on ARC (Falcon, 1 × L40S; see `ISAAC_SIM_PLAYBOOK.md`)
@@ -140,6 +150,7 @@ grep -c "PhysX error" logs/slurm/<log>.out                       # must be 0
 | `drone/` | controller, laptop rigid-body model, scripted waypoint pilot (pure torch) |
 | `env/maze_env.py` | the Isaac Lab env (the only Isaac module besides the eval entry points) |
 | `env/reward.py`, `env/obs_layout.py` | reward and observation layout (pure) |
+| `env/raycast.py` | the policy camera (pure torch) |
 | `policy/cnn_actor_critic.py` | CNN actor-critic registered into rsl_rl 2.3.1 |
 | `training/` | config/overrides, rsl_rl seam, train entry point |
 | `eval/` | `validate_sim.py`, `evaluate.py`, `record_video.py`, metrics |

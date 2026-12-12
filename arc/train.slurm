@@ -14,7 +14,7 @@
 #
 # Walltime kill => resubmit the IDENTICAL line; --resume auto + fixed --run-name
 # continues from the last model_<N>.pt (numeric order) under the same W&B run.
-# L40S is required, not preferred: the policy's camera needs RT cores.
+# The camera is ray-cast in torch (env/raycast.py): Isaac runs physics only, no RTX.
 # Run arc/validate.slurm for the maze FIRST -- its throughput number sizes --time.
 # =============================================================================
 #SBATCH --job-name=drone-train

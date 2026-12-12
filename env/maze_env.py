@@ -31,6 +31,7 @@ import torch
 from drone.controller import ControllerGains, VelocityController
 from drone.math3d import quat_from_yaw, quat_to_rotmat, rot6d, world_to_body
 from env.obs_layout import NUM_ACTIONS, build_layout
+from env.raycast import MazeCamera
 from env.reward import COMPONENTS, RewardConfig, compute_reward
 from maze.geometry import MazeGeometry
 from maze.grid import build_grid, geodesic_field, lookup
@@ -41,7 +42,7 @@ import isaaclab.sim as sim_utils  # noqa: E402
 from isaaclab.assets import Articulation, ArticulationCfg  # noqa: E402
 from isaaclab.envs import DirectRLEnv, DirectRLEnvCfg  # noqa: E402
 from isaaclab.scene import InteractiveSceneCfg  # noqa: E402
-from isaaclab.sensors import ContactSensor, ContactSensorCfg, TiledCamera, TiledCameraCfg  # noqa: E402
+from isaaclab.sensors import ContactSensor, ContactSensorCfg  # noqa: E402
 from isaaclab.sim import SimulationCfg  # noqa: E402
 from isaaclab.utils import configclass  # noqa: E402
 from isaaclab_assets import CRAZYFLIE_CFG  # noqa: E402
@@ -71,13 +72,10 @@ class MazeDroneEnvCfg(DirectRLEnvCfg):
     action_space: int = NUM_ACTIONS
     observation_space: int = 1          # overwritten from the ObsLayout
     state_space: int = 0
-    rerender_on_reset: bool = False
-
     sim: SimulationCfg = SimulationCfg(dt=0.005, render_interval=10)
     scene: InteractiveSceneCfg = InteractiveSceneCfg(num_envs=256, env_spacing=24.0, replicate_physics=True)
 
     robot: ArticulationCfg = None       # type: ignore[assignment]
-    camera: TiledCameraCfg = None       # type: ignore[assignment]
     contact: ContactSensorCfg = None    # type: ignore[assignment]
 
     raw: Dict[str, Any] = None          # the full resolved YAML (study settings live here)
@@ -85,13 +83,12 @@ class MazeDroneEnvCfg(DirectRLEnvCfg):
 
 def build_env_cfg(data: Dict[str, Any]) -> MazeDroneEnvCfg:
     """The single YAML -> Isaac Lab cfg translation point."""
-    sim_y, env_y, drone_y, cam_y = data["sim"], data["env"], data["drone"], data["camera"]
+    sim_y, env_y, drone_y = data["sim"], data["env"], data["drone"]
     layout = build_layout(data)
     out = MazeDroneEnvCfg()
     out.decimation = int(sim_y["decimation"])
     out.episode_length_s = float(env_y["episode_length_s"])
     out.observation_space = layout.total_dim
-    out.rerender_on_reset = bool(env_y["rerender_on_reset"])
     out.seed = int(data["seed"])   # playbook 5.13: unset => "Seed not set" and nondeterminism
     out.raw = data
 
@@ -124,24 +121,6 @@ def build_env_cfg(data: Dict[str, Any]) -> MazeDroneEnvCfg:
     out.contact = ContactSensorCfg(prim_path="/World/envs/env_.*/Robot/.*", history_length=0,
                                    track_air_time=False)
 
-    if data["observation"]["camera_enabled"]:
-        # VERIFY ON ARC: the camera prim must sit under the body LINK so it moves
-        # with the drone (validate_sim frames from different poses must differ).
-        out.camera = TiledCameraCfg(
-            prim_path=f"/World/envs/env_.*/Robot/{drone_y['body_name']}/front_cam",
-            offset=TiledCameraCfg.OffsetCfg(pos=tuple(float(v) for v in cam_y["offset_pos"]),
-                                            rot=(1.0, 0.0, 0.0, 0.0), convention="world"),
-            data_types=["rgb"],
-            spawn=sim_utils.PinholeCameraCfg(
-                focal_length=float(cam_y["focal_length"]),
-                horizontal_aperture=float(cam_y["horizontal_aperture"]),
-                clipping_range=tuple(float(v) for v in cam_y["clipping_range"]),
-            ),
-            width=int(cam_y["width"]),
-            height=int(cam_y["height"]),
-        )
-    else:
-        out.camera = None
     return out
 
 
@@ -175,18 +154,14 @@ class MazeDroneEnv(DirectRLEnv):
         self.scene.articulations["robot"] = self.robot
         self.contact = ContactSensor(self.cfg.contact)
         self.scene.sensors["contact"] = self.contact
-        self.camera = None
-        if self.cfg.camera is not None:
-            self.camera = TiledCamera(self.cfg.camera)
-            self.scene.sensors["camera"] = self.camera
-
         # Maze geometry is authored ONCE into env_0 and cloned. Flat prim names:
-        # spawners create only the leaf prim (playbook 5.7).
+        # spawners create only the leaf prim (playbook 5.7). These are PhysX colliders
+        # only for the policy's purposes: its camera is env/raycast.py, not RTX.
         # VERIFY ON ARC: static colliders under env_0 replicate to every env
         # (validate_sim: forced-crash probe must see PhysX contacts in env N-1,
-        # and camera frames from env N-1 must show walls).
+        # and the PhysX contact count must include env N-1).
         off = self.maze.center_offset
-        for prim in list(self.maze.primitives) + self.maze.perimeter_walls() + self._pads_and_floor():
+        for prim in self.maze.scene_primitives():
             self._spawn_primitive(prim, off)
 
         self.scene.clone_environments(copy_from_source=False)
@@ -198,21 +173,6 @@ class MazeDroneEnv(DirectRLEnv):
         sun = sim_utils.DistantLightCfg(intensity=2500.0, angle=0.5, color=(1.0, 0.97, 0.9))
         q = torch.tensor([0.87, 0.2, 0.3, 0.33])
         sun.func("/World/SunLight", sun, orientation=tuple((q / q.norm()).tolist()))
-
-    def _pads_and_floor(self) -> List[Primitive]:
-        X, Y, _ = self.maze.bounds
-        t = self.maze.perimeter_thickness_m
-        sx, sy = self.maze.start_pos[:2]
-        gx, gy = self.maze.goal_pos[:2]
-        return [
-            # the floor is a real collider (a crash into the ground is a crash)
-            Primitive("floor", "box", (X / 2, Y / 2, -0.05), (X + 2 * t, Y + 2 * t, 0.1),
-                      color=self.maze.floor_color, tag="floor"),
-            Primitive("start_pad", "box", (sx, sy, 0.012), (1.2, 1.2, 0.01), color=(0.1, 0.7, 0.2),
-                      tag="decor", collision=False),
-            Primitive("goal_pad", "box", (gx, gy, 0.012), (1.4, 1.4, 0.01), color=(0.95, 0.85, 0.1),
-                      tag="decor", collision=False),
-        ]
 
     def _spawn_primitive(self, p: Primitive, off: Tuple[float, float, float]) -> None:
         common = dict(
@@ -235,6 +195,10 @@ class MazeDroneEnv(DirectRLEnv):
         n, dev = self.num_envs, self.device
         self.geom = MazeGeometry(self.maze, dev)
         self._offset = torch.tensor(self.maze.center_offset, device=dev)
+        # RTX segfaults on ARC L40S (driver 595), so the camera is our own ray-caster.
+        self.camera = MazeCamera.from_config(self.maze, self._raw["camera"], dev) \
+            if self.layout.image_shape is not None else None
+        self.last_image: Optional[torch.Tensor] = None   # (N, 3, H, W), what the policy last saw
         self.goal_local = torch.tensor(self.maze.goal_pos, device=dev)
 
         # Shaping potential field (geodesic) -- built on the CPU once, looked up on GPU.
@@ -375,10 +339,11 @@ class MazeDroneEnv(DirectRLEnv):
         parts = []
         if self.layout.image_shape is not None:
             if o["zero_image"]:
-                parts.append(torch.zeros(self.num_envs, self.layout.image_dim, device=self.device))
+                self.last_image = torch.zeros(self.num_envs, *self.layout.image_shape, device=self.device)
             else:
-                rgb = self.camera.data.output["rgb"][..., :3]            # (N, H, W, 3) uint8
-                parts.append((rgb.float() / 255.0).permute(0, 3, 1, 2).reshape(self.num_envs, -1))
+                # VERIFY ON ARC: pose buffers are fresh right after a reset (validate_sim "camera matches pose").
+                self.last_image = self.camera.render(self.pos_local(), R)
+            parts.append(self.last_image.reshape(self.num_envs, -1))
         parts += [
             d.root_lin_vel_b * float(o["lin_vel_scale"]),
             d.root_ang_vel_b * float(o["ang_vel_scale"]),

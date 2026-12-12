@@ -34,13 +34,12 @@ sim:
 
 # ---- environment ----------------------------------------------------------------
 env:
-  num_envs: 256             # camera envs: far fewer than state-based (CLAUDE.md s7) -- default, not fallback
+  num_envs: 256             # image observations dominate PPO memory (CLAUDE.md s7)
   env_spacing: 24.0         # 20 m maze + perimeter + gap
   episode_length_s: 40.0    # generous: the slow route at design speed takes ~15-20 s
   start_noise:
     pos_m: 0.3              # uniform +-, x/y/z; keeps the policy closed-loop instead of replaying one open-loop sequence
     yaw_deg: 15.0
-  rerender_on_reset: true   # else the first frame after a reset shows the crash site
 
 # ---- drone ------------------------------------------------------------------------
 drone:
@@ -72,13 +71,17 @@ action:
   yaw_rate_range: [-1.5, 1.5]   # rad/s
 
 # ---- observation ---------------------------------------------------------------------
-camera:
+camera:                     # forward RGB pinhole, ray-cast from the maze config (env/raycast.py)
   width: 64
-  height: 64                # smallest that keeps gaps distinguishable -- CONFIRM with validate_sim frames (s6.6)
+  height: 64                # smallest that keeps gaps distinguishable -- CONFIRM with tools/preview_camera.py (s6.6)
   focal_length: 10.5        # with the 20.955 mm aperture => ~90 deg horizontal FOV
   horizontal_aperture: 20.955
   clipping_range: [0.05, 40.0]
-  offset_pos: [0.04, 0.0, 0.0]  # body frame, just ahead of the hub (props stay out of view)
+  offset_pos: [0.04, 0.0, 0.0]  # body frame, just ahead of the hub
+  sky_color: [0.75, 0.80, 0.90]
+  ambient: 0.55             # flat shading: colour * (ambient + diffuse * normal.sun), so the six
+  diffuse: 0.30             # face directions get six brightnesses and corners stay visible
+  sun_dir: [0.45, 0.70, 0.55]
 
 observation:
   camera_enabled: true
@@ -152,8 +155,9 @@ video:
   resolution: [960, 540]
   frame_every_n_steps: 1    # 20 fps
   takes_per_checkpoint: 8   # render all, publish the MEDIAN-representative one (s8: no cherry-picking)
-  overview_eye: [10.0, -9.0, 22.0]    # maze-local: over the south edge, looking down
-  overview_lookat: [10.0, 10.0, 0.0]
+  overview_eye: [10.0, -4.0, 30.0]    # maze-local: over the south edge, looking down
+  overview_lookat: [10.0, 9.5, 0.0]
+  overview_hfov_deg: 62.0
   fpv_inset_scale: 4        # the policy's own camera frame, upscaled into the corner
   trail_points: 300
 

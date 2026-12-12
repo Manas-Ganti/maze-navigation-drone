@@ -59,7 +59,7 @@ def main() -> None:
     if args.resume == "auto" and not data["experiment"]["run_name"]:
         raise SystemExit("--resume auto needs --run-name (a stable directory to resume from)")
 
-    app = launch(args, data)
+    app = launch(args)
     set_global_seed(int(data["seed"]))
 
     from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper  # noqa: PLC0415
