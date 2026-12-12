@@ -117,6 +117,18 @@ class MazeGeometry:
         """(N, 3) -> (N,) bool: a sphere of ``radius`` at each point touches geometry."""
         return self.clearance(points) < radius
 
+    def distance_to_hit(
+        self, start: torch.Tensor, direction: torch.Tensor, radius: float, step_m: float = 0.02,
+        max_m: float = 100.0,
+    ) -> float:
+        """How far a sphere of ``radius`` travels from ``start`` along ``direction`` before it
+        touches something (the bounds count, so there is always a hit)."""
+        start = start.to(self.device, torch.float32).reshape(3)
+        d = direction.to(self.device, torch.float32).reshape(3)
+        s = torch.arange(0.0, max_m, step_m, device=self.device)
+        hit = (self.clearance(start + s[:, None] * d / d.norm()) < radius).nonzero()
+        return float(s[hit[0, 0]]) if len(hit) else max_m
+
     def segment_min_clearance(
         self, a: torch.Tensor, b: torch.Tensor, step_m: float = 0.02, max_samples: Optional[int] = None
     ) -> torch.Tensor:

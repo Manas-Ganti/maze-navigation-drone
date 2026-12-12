@@ -5,7 +5,7 @@ import math
 import torch
 
 from maze.geometry import MazeGeometry
-from maze.spec import maze_from_dict
+from maze.spec import load_maze, maze_from_dict
 
 
 def tiny(prims):
@@ -60,3 +60,10 @@ def test_segment_check_catches_a_thin_wall_between_samples():
     # both endpoints are clear (1 m: the floor), the segment passes straight through the wall
     assert g.clearance(torch.cat([a, b])).min() > 0.9
     assert g.segment_min_clearance(a, b)[0] < 0
+
+
+def test_distance_to_hit_reaches_the_first_surface():
+    geom = MazeGeometry(load_maze("configs/mazes/maze_a_window.yaml"))
+    # along y = 2.38 through the south door, the first thing hit is the east bound at x = 20
+    d = geom.distance_to_hit(torch.tensor([2.38, 2.38, 1.5]), torch.tensor([1.0, 0.0, 0.0]), 0.15)
+    assert abs(d - (20.0 - 0.15 - 2.38)) < 0.05

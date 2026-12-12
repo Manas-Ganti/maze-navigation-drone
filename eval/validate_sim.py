@@ -185,7 +185,11 @@ def run_checks(args: argparse.Namespace, data: Dict[str, Any]) -> int:
     phys_seen = torch.zeros(n, dtype=torch.bool, device=dev)
     min_center_clr = torch.full((n,), float("inf"), device=dev)
     crash = env.unscale_commands(torch.tensor([[3.0, 0.0, 0.0, 0.0]], device=dev).repeat(n, 1))
-    for t in range(int(6.0 / env.policy_dt)):
+    # fly long enough to REACH the wall (distance depends on the maze), then keep pushing into it
+    to_wall = env.geom.distance_to_hit(open_pt.to(dev), torch.tensor([1.0, 0.0, 0.0]), r)
+    crash_s = to_wall / 3.0 + 2.0
+    rep.data["crash_probe"] = {"distance_to_wall_m": to_wall, "duration_s": crash_s}
+    for t in range(int(crash_s / env.policy_dt)):
         step(crash)
         clr = env.geom.clearance(env.pos_local())
         min_center_clr = torch.minimum(min_center_clr, clr)
