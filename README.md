@@ -80,12 +80,12 @@ separates "picked the fast route" from "flew the slow route faster".
 
 | Check | Where | Status |
 |---|---|---|
-| 6.1 spawn clear of colliders | pure + sim hover probe | pure: pass (all 3) · sim: pending |
+| 6.1 spawn clear of colliders | pure + sim hover probe | pure: pass (all 3) · sim: pass (A), B and C pending |
 | 6.2 goal reachable (voxel search) | pure | pass (all 3) |
 | 6.3 route gap ≥ 30%, no unintended shortcut, speed requires risk | pure | pass (all 3) |
-| 6.4 passable at drone radius, walls ≥ 0.2 m, measured footprint ≤ radius | pure + sim | pure: pass · sim footprint: pending |
-| 6.5 scripted flythrough of both routes | laptop rigid-body model + sim | model: pass (all 3) · sim: pending |
-| 6.6 visual distinguishability | `tools/preview_camera.py` frame grids, human check | frames rendered · sign-off pending |
+| 6.4 passable at drone radius, walls ≥ 0.2 m, measured footprint ≤ radius | pure + sim | pure: pass · sim footprint: pass (A), B and C pending |
+| 6.5 scripted flythrough of both routes | laptop rigid-body model + sim | model: pass (all 3) · sim: pass (A), B and C pending |
+| 6.6 visual distinguishability | `tools/preview_camera.py` frame grids, human check | A: pass (human check of the ARC frames) · B and C pending |
 
 `tools/check_mazes.py` runs the pure half in about 10 s. `eval/validate_sim.py` runs the
 rest in Isaac Sim, plus Phase-0 probes: controller step responses read back from PhysX, a
