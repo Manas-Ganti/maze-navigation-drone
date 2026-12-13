@@ -14,9 +14,17 @@ training checkpoints (slower/cautious → faster/skilled), demonstrated via
 a metrics table (success rate, time-to-goal) and 2 short rendered
 flythrough videos (early checkpoint vs. final checkpoint).
 
-**Explicitly out of scope for this build:** domain randomization axes
-(wind/latency/visual corruption/dynamics perturbation), procedural maze
-generation, multi-agent/self-play, memory-buffer/long-context mechanisms.
+**Scope change (2026-12-13, requested by the owner):** now in scope are a
+random maze generator with several difficulty levels, and randomised sensor
+noise and physics parameters applied to some episodes. Training stays PPO.
+Finish this as the portfolio project before the follow-up research questions
+(world models are a candidate for those, not for this build). The medium-scope
+paragraphs above and the hand-built maze sections below predate this change;
+where they conflict, this note wins. Every generated maze must still pass §6.
+
+**Explicitly out of scope for this build:** wind, latency and other
+randomisation beyond the above, multi-agent/self-play,
+memory-buffer/long-context mechanisms.
 Do not add these without an explicit spec change.
 
 ---
