@@ -1,7 +1,7 @@
 """Checkpoint sweep: the metrics table + route-choice-over-training (CLAUDE.md s9).
 
     python eval/evaluate.py --headless --run results/runs/a_s42
-    python eval/evaluate.py --headless --run results/runs/a_s42 --checkpoints 0 500 2000 \\
+    python eval/evaluate.py --headless --run results/runs/a_s42 --checkpoints 0 500 1999 \\
         --baselines random scripted_fast scripted_slow
 
 Uses the run's own ``resolved_config.json`` (same maze, reward, obs layout),

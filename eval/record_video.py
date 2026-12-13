@@ -1,6 +1,6 @@
 """Flythrough videos of a checkpoint -- early vs final (CLAUDE.md s9). VISUALS ONLY.
 
-    python eval/record_video.py --headless --run results/runs/a_s42 --checkpoints 250 2000
+    python eval/record_video.py --headless --run results/runs/a_s42 --checkpoints 1100 1999
 
 For each checkpoint: fly ``video.takes_per_checkpoint`` episodes (same env,
 start noise on), write EVERY take to disk, then publish the MEDIAN-REPRESENTATIVE

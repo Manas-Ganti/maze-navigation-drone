@@ -3,7 +3,7 @@
 # record.slurm -- early vs final flythrough videos (median-representative take).
 # =============================================================================
 #   sbatch --account=<ACCT> --mail-user=<you>@vt.edu arc/record.slurm \
-#          --run results/runs/a_s42 --checkpoints 250 2000
+#          --run results/runs/a_s42 --checkpoints 1100 1999
 # Output: results/videos/<run>/iter_<N>/{take_*.mp4, representative.mp4/.gif, manifest.json}
 # =============================================================================
 #SBATCH --job-name=drone-record
